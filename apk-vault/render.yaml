@@ -1,0 +1,19 @@
+services:
+  - type: web
+    name: apk-vault
+    runtime: node
+    plan: starter
+    buildCommand: ""
+    startCommand: node server.js
+    healthCheckPath: /api/health
+    envVars:
+      - key: DATA_DIR
+        value: /var/data/apk-vault/data
+      - key: STORAGE_DIR
+        value: /var/data/apk-vault/storage
+      - key: ADMIN_PASSWORD
+        sync: false
+    disk:
+      name: apk-vault-disk
+      mountPath: /var/data/apk-vault
+      sizeGB: 10

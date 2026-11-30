@@ -1,0 +1,12 @@
+{
+  "name": "apk-vault",
+  "version": "1.0.0",
+  "description": "Web app lưu trữ, quản lý phiên bản và phân phối file APK 24/24",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}

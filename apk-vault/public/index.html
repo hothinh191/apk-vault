@@ -1,0 +1,280 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>APK Vault — Kho lưu trữ file APK</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="container topbar-inner">
+      <div class="brand">
+        <div class="brand-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M5 10v7a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-7" />
+            <path d="M4 10h16a8 8 0 0 0-16 0Z" />
+            <path d="m8 3 1.5 2.5M16 3l-1.5 2.5" />
+            <circle cx="9" cy="8" r="0.8" fill="currentColor" />
+            <circle cx="15" cy="8" r="0.8" fill="currentColor" />
+          </svg>
+        </div>
+        <div>
+          <h1>APK Vault</h1>
+          <p class="subtitle">Lưu trữ, quản lý phiên bản &amp; phân phối file APK nội bộ</p>
+        </div>
+      </div>
+
+      <div class="topbar-actions">
+        <div class="lan-pill" id="lanPill" title="Địa chỉ LAN để điện thoại/POS truy cập">
+          <span class="dot"></span>
+          <select id="lanSelect" aria-label="Chọn địa chỉ LAN"></select>
+          <button class="icon-btn" id="copyLanBtn" type="button" title="Sao chép link LAN">Sao chép</button>
+        </div>
+        <a class="btn btn-secondary" href="/api/export" title="Tải bản sao lưu dữ liệu metadata JSON">
+          Sao lưu JSON
+        </a>
+        <button class="btn btn-secondary hidden" id="logoutBtn" type="button">Đăng xuất</button>
+        <button class="btn btn-primary" id="openUploadBtn" type="button">
+          + Tải lên APK
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container main-content">
+    <section class="stats-grid" aria-label="Thống kê kho APK">
+      <div class="stat-card">
+        <span class="stat-label">Tổng số file APK</span>
+        <strong class="stat-value" id="statFiles">0</strong>
+      </div>
+      <div class="stat-card">
+        <span class="stat-label">Số gói ứng dụng</span>
+        <strong class="stat-value" id="statPackages">0</strong>
+      </div>
+      <div class="stat-card">
+        <span class="stat-label">Dung lượng lưu trữ</span>
+        <strong class="stat-value" id="statSize">0 B</strong>
+      </div>
+      <div class="stat-card">
+        <span class="stat-label">Tổng lượt tải</span>
+        <strong class="stat-value" id="statDownloads">0</strong>
+      </div>
+    </section>
+
+    <section class="toolbar">
+      <div class="search-wrap">
+        <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <circle cx="11" cy="11" r="8" />
+          <path d="m21 21-4.3-4.3" />
+        </svg>
+        <input
+          type="search"
+          id="searchInput"
+          placeholder="Tìm theo tên app, package (com.xxx), phiên bản, tag, ghi chú hoặc SHA-256..."
+        />
+      </div>
+
+      <div class="toolbar-controls">
+        <label class="toggle-chip">
+          <input type="checkbox" id="pinnedOnlyToggle" />
+          <span>Chỉ hiện đã ghim</span>
+        </label>
+        <select id="sortSelect" aria-label="Sắp xếp">
+          <option value="newest">Mới nhất</option>
+          <option value="oldest">Cũ nhất</option>
+          <option value="name">Tên ứng dụng (A-Z)</option>
+          <option value="size">Dung lượng lớn nhất</option>
+          <option value="downloads">Tải nhiều nhất</option>
+        </select>
+      </div>
+    </section>
+
+    <section class="category-bar" id="categoryBar" aria-label="Lọc theo danh mục"></section>
+
+    <section id="apkList" class="apk-grid" aria-live="polite"></section>
+
+    <div id="emptyState" class="empty-state hidden">
+      <div class="empty-icon">📦</div>
+      <h2>Chưa có file APK nào phù hợp</h2>
+      <p>Kéo thả hoặc nhấn nút <strong>+ Tải lên APK</strong> để lưu file APK đầu tiên vào kho.</p>
+      <button class="btn btn-primary" id="emptyUploadBtn" type="button">+ Tải lên APK ngay</button>
+    </div>
+  </main>
+
+  <!-- Upload Modal -->
+  <div class="modal-backdrop hidden" id="uploadModal" role="dialog" aria-modal="true" aria-labelledby="uploadModalTitle">
+    <div class="modal">
+      <div class="modal-header">
+        <h2 id="uploadModalTitle">Tải lên file APK mới</h2>
+        <button class="close-btn" type="button" data-close="uploadModal" aria-label="Đóng">&times;</button>
+      </div>
+      <form id="uploadForm" class="modal-body">
+        <div class="dropzone" id="dropzone">
+          <input type="file" id="apkFileInput" name="apk" accept=".apk,application/vnd.android.package-archive" hidden />
+          <div class="dropzone-content" id="dropzonePrompt">
+            <div class="drop-icon">⬆️</div>
+            <p><strong>Kéo thả file .apk vào đây</strong> hoặc <button type="button" class="link-btn" id="pickFileBtn">chọn từ máy tính</button></p>
+            <span class="hint">Hệ thống sẽ tự đọc tên gói (Package), Version Name &amp; Version Code từ AndroidManifest.xml</span>
+          </div>
+          <div class="dropzone-selected hidden" id="dropzoneSelected">
+            <strong id="selectedFileName"></strong>
+            <span id="selectedFileSize"></span>
+            <button type="button" class="link-btn" id="changeFileBtn">Đổi file khác</button>
+          </div>
+        </div>
+
+        <div class="form-grid">
+          <div class="field">
+            <label for="upAppName">Tên ứng dụng</label>
+            <input type="text" id="upAppName" name="appName" placeholder="Tự động nhận hoặc nhập tay (VD: Sunmi POS)" />
+          </div>
+          <div class="field">
+            <label for="upCategory">Danh mục</label>
+            <input type="text" id="upCategory" name="category" list="categorySuggestions" value="Ứng dụng" placeholder="POS / Bán hàng, Công cụ IT..." />
+            <datalist id="categorySuggestions">
+              <option value="POS / Bán hàng"></option>
+              <option value="Ứng dụng"></option>
+              <option value="Công cụ IT"></option>
+              <option value="Hệ thống"></option>
+              <option value="Khác"></option>
+            </datalist>
+          </div>
+          <div class="field">
+            <label for="upPackage">Package Name</label>
+            <input type="text" id="upPackage" name="packageName" placeholder="Tự động từ APK (VD: com.company.app)" />
+          </div>
+          <div class="field-row-2">
+            <div class="field">
+              <label for="upVersionName">Version Name</label>
+              <input type="text" id="upVersionName" name="versionName" placeholder="VD: 1.2.0" />
+            </div>
+            <div class="field">
+              <label for="upVersionCode">Version Code</label>
+              <input type="number" id="upVersionCode" name="versionCode" placeholder="VD: 120" />
+            </div>
+          </div>
+          <div class="field full">
+            <label for="upTags">Thẻ (Tags, cách nhau bởi dấu phẩy)</label>
+            <input type="text" id="upTags" name="tags" placeholder="VD: sunmi, v2pro, production" />
+          </div>
+          <div class="field full">
+            <label for="upNotes">Ghi chú / Thay đổi phiên bản (Changelog)</label>
+            <textarea id="upNotes" name="notes" rows="3" placeholder="Mô tả thay đổi, hướng dẫn cài đặt hoặc thiết bị tương thích..."></textarea>
+          </div>
+        </div>
+
+        <div class="progress-wrap hidden" id="uploadProgressWrap">
+          <div class="progress-bar">
+            <div class="progress-fill" id="uploadProgressFill"></div>
+          </div>
+          <span id="uploadProgressText">0%</span>
+        </div>
+
+        <div class="modal-footer">
+          <button type="button" class="btn btn-secondary" data-close="uploadModal">Hủy</button>
+          <button type="submit" class="btn btn-primary" id="submitUploadBtn">Lưu vào kho APK</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Edit Modal -->
+  <div class="modal-backdrop hidden" id="editModal" role="dialog" aria-modal="true" aria-labelledby="editModalTitle">
+    <div class="modal">
+      <div class="modal-header">
+        <h2 id="editModalTitle">Chỉnh sửa thông tin APK</h2>
+        <button class="close-btn" type="button" data-close="editModal" aria-label="Đóng">&times;</button>
+      </div>
+      <form id="editForm" class="modal-body">
+        <input type="hidden" id="editId" />
+        <div class="form-grid">
+          <div class="field">
+            <label for="editAppName">Tên ứng dụng *</label>
+            <input type="text" id="editAppName" required />
+          </div>
+          <div class="field">
+            <label for="editCategory">Danh mục</label>
+            <input type="text" id="editCategory" list="categorySuggestions" />
+          </div>
+          <div class="field">
+            <label for="editPackage">Package Name</label>
+            <input type="text" id="editPackage" />
+          </div>
+          <div class="field-row-2">
+            <div class="field">
+              <label for="editVersionName">Version Name</label>
+              <input type="text" id="editVersionName" />
+            </div>
+            <div class="field">
+              <label for="editVersionCode">Version Code</label>
+              <input type="number" id="editVersionCode" />
+            </div>
+          </div>
+          <div class="field full">
+            <label for="editTags">Thẻ (cách nhau bởi dấu phẩy)</label>
+            <input type="text" id="editTags" />
+          </div>
+          <div class="field full">
+            <label for="editNotes">Ghi chú / Changelog</label>
+            <textarea id="editNotes" rows="3"></textarea>
+          </div>
+          <div class="field full">
+            <label class="checkbox-inline">
+              <input type="checkbox" id="editPinned" />
+              <span>Ghim ứng dụng này lên đầu danh sách</span>
+            </label>
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-secondary" data-close="editModal">Hủy</button>
+          <button type="submit" class="btn btn-primary">Lưu thay đổi</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- QR Modal -->
+  <div class="modal-backdrop hidden" id="qrModal" role="dialog" aria-modal="true" aria-labelledby="qrModalTitle">
+    <div class="modal modal-sm">
+      <div class="modal-header">
+        <h2 id="qrModalTitle">Quét QR để tải APK</h2>
+        <button class="close-btn" type="button" data-close="qrModal" aria-label="Đóng">&times;</button>
+      </div>
+      <div class="modal-body qr-body">
+        <p class="qr-app-title" id="qrAppTitle"></p>
+        <div class="qr-box" id="qrSvgContainer"></div>
+        <p class="qr-hint">Mở Camera trên điện thoại Android / máy POS (cùng mạng Wi-Fi/LAN) để quét và tải file APK trực tiếp.</p>
+        <div class="qr-url-row">
+          <input type="text" id="qrUrlInput" readonly />
+          <button type="button" class="btn btn-secondary" id="copyQrUrlBtn">Sao chép</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Login Overlay -->
+  <div class="modal-backdrop hidden" id="loginModal" role="dialog" aria-modal="true" aria-labelledby="loginModalTitle">
+    <div class="modal modal-sm">
+      <div class="modal-header">
+        <h2 id="loginModalTitle">Đăng nhập APK Vault</h2>
+      </div>
+      <form id="loginForm" class="modal-body">
+        <p class="qr-hint" style="margin-top: 0;">Trang web đang bật chế độ bảo vệ mật khẩu để chạy trực tuyến 24/24.</p>
+        <div class="field">
+          <label for="loginPassword">Mật khẩu quản trị</label>
+          <input type="password" id="loginPassword" required autocomplete="current-password" placeholder="Nhập ADMIN_PASSWORD..." />
+        </div>
+        <div class="modal-footer">
+          <button type="submit" class="btn btn-primary" style="width: 100%;">Đăng nhập</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <div class="toast-container" id="toastContainer"></div>
+
+  <script src="/qrcode.js"></script>
+  <script src="/app.js"></script>
+</body>
+</html>
