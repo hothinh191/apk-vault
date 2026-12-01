@@ -456,7 +456,7 @@ function uploadApkLegacyLocal(file, metaFields) {
     if (ev.lengthComputable) {
       const pct = Math.round((ev.loaded / ev.total) * 100);
       els.uploadProgressFill.style.width = `${pct}%`;
-      els.uploadProgressText.textContent = `${pct}%`;
+      els.uploadProgressText.textContent = pct >= 100 ? '100% (Đang đồng bộ lên GitHub...)' : `${pct}%`;
     }
   });
 
@@ -506,7 +506,7 @@ async function handleUploadSubmit(e) {
   els.uploadProgressText.textContent = '0%';
   els.submitUploadBtn.disabled = true;
 
-  // Gửi qua Render (/api/apks) -> Render stream sang GitHub (tránh lỗi CORS & không tràn RAM)
+  // Gửi luồng stream qua Render (/api/apks) -> Render pipe thẳng sang GitHub (tránh CORS & không tràn RAM)
   uploadApkLegacyLocal(file, metaFields);
 }
 

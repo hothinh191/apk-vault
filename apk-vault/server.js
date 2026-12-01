@@ -347,7 +347,6 @@ async function handleApi(req, res, urlObj, ctx) {
     return;
   }
 
-  // Các API bên dưới bắt buộc phải đăng nhập Admin
   if (!authed) {
     sendJson(res, 401, { error: 'Cần đăng nhập quản trị để truy cập', authRequired: true });
     return;
@@ -484,9 +483,19 @@ async function handleApi(req, res, urlObj, ctx) {
     }
 
     // Chỉ đọc Manifest trên RAM nếu file <= 40MB để tránh lỗi tràn RAM (OOM) trên Render Free
-    const apkMeta = uploadedFile.sizeBytes <= MAX_INSPECT_BYTES
-      ? inspectApk(finalPath)
-      : { appLabel: '', packageName: '', versionName: '', versionCode: null, minSdk: null, targetSdk: null, validZip: true, hasManifest: true };
+    const apkMeta =
+      uploadedFile.sizeBytes <= MAX_INSPECT_BYTES
+        ? inspectApk(finalPath)
+        : {
+            appLabel: '',
+            packageName: '',
+            versionName: '',
+            versionCode: null,
+            minSdk: null,
+            targetSdk: null,
+            validZip: true,
+            hasManifest: true,
+          };
 
     const fields = parsed.fields;
 
