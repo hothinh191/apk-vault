@@ -506,20 +506,7 @@ async function handleUploadSubmit(e) {
   els.uploadProgressText.textContent = '0%';
   els.submitUploadBtn.disabled = true;
 
-  // Nếu server bật GitHub Storage -> dùng Direct Upload (không tốn RAM Render)
-  if (state.info && state.info.githubEnabled) {
-    try {
-      const resp = await uploadApkDirect(file, metaFields);
-      resetUploadUi();
-      finishUploadSuccess(resp.item);
-    } catch (err) {
-      resetUploadUi();
-      showToast(err.message || 'Upload lên GitHub thất bại', true);
-    }
-    return;
-  }
-
-  // Fallback khi chạy máy local không dùng GitHub
+  // Gửi qua Render (/api/apks) -> Render stream sang GitHub (tránh lỗi CORS & không tràn RAM)
   uploadApkLegacyLocal(file, metaFields);
 }
 

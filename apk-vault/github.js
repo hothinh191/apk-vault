@@ -46,7 +46,7 @@ async function ensureRelease() {
   return await res.json();
 }
 
-// 2. Upload file .apk lên GitHub Release và trả về link tải trực tiếp
+// 2. Upload file .apk lên GitHub Release bằng Stream (không nạp vào RAM)
 async function uploadApkToGitHub(storedFilename, localFilePath) {
   if (!GITHUB_ENABLED) return null;
 
@@ -61,16 +61,17 @@ async function uploadApkToGitHub(storedFilename, localFilePath) {
     });
   }
 
-  const fileBuffer = fs.readFileSync(localFilePath);
+  const stat = fs.statSync(localFilePath);
   const uploadUrl = `https://uploads.github.com/repos/${GITHUB_OWNER}/${GITHUB_REPO}/releases/${release.id}/assets?name=${encodeURIComponent(storedFilename)}`;
 
   const uploadRes = await fetch(uploadUrl, {
     method: 'POST',
     headers: ghHeaders({
       'Content-Type': 'application/vnd.android.package-archive',
-      'Content-Length': String(fileBuffer.length)
+      'Content-Length': String(stat.size)
     }),
-    body: fileBuffer
+    body: fs.createReadStream(localFilePath),
+    duplex: 'half'
   });
 
   if (!uploadRes.ok) {
@@ -151,6 +152,7 @@ async function syncDbToGitHub(localJsonPath) {
     console.error('GitHub syncDbToGitHub error:', err.message);
   }
 }
+
 async function getReleaseUploadTarget() {
   if (!GITHUB_ENABLED) return null;
   const release = await ensureRelease();

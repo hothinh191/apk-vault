@@ -8,10 +8,10 @@ const { ApkDatabase } = require('./lib/db');
 const { inspectApk } = require('./lib/apk-parser');
 const { parseMultipart } = require('./lib/multipart');
 
-
 const PORT = Number(process.env.PORT) || 3000;
 const HOST = process.env.HOST || '0.0.0.0';
 const MAX_FILE_BYTES = Number(process.env.MAX_FILE_BYTES) || 1024 * 1024 * 1024; // 1 GB
+const MAX_INSPECT_BYTES = 40 * 1024 * 1024; // Chỉ đọc Manifest APK trên RAM nếu file <= 40MB
 
 const ROOT_DIR = __dirname;
 const DATA_DIR = process.env.DATA_DIR || path.join(ROOT_DIR, 'data');
@@ -27,7 +27,7 @@ const {
   GITHUB_ENABLED,
   uploadApkToGitHub,
   deleteApkFromGitHub,
-  getReleaseUploadTarget
+  getReleaseUploadTarget,
 } = require('./lib/github');
 
 const MIME_TYPES = {
@@ -53,7 +53,6 @@ async function ensureDirsAndCleanup(dataDir, storageDir, tmpDir, db) {
   ensureDir(tmpDir);
   await db.init();
 
-  // Clean up orphaned temp upload files from interrupted sessions
   try {
     for (const file of fs.readdirSync(tmpDir)) {
       if (file === '.gitkeep') continue;
@@ -226,7 +225,6 @@ function handleDownload(req, res, item, ctx) {
   }
 
   const filePath = path.join(ctx.storageDir, item.storedFilename);
-
   const stat = fs.statSync(filePath);
   const fileSize = stat.size;
   const dlName = sanitizeDownloadFilename(item.originalFilename || `${item.appName}-${item.versionName || 'latest'}.apk`);
@@ -288,69 +286,6 @@ async function handleApi(req, res, urlObj, ctx) {
   }
 
   if (method === 'POST' && pathname === '/api/login') {
-    // Cấp endpoint upload trực tiếp lên GitHub Releases cho Admin
-  if (method === 'POST' && pathname === '/api/github-upload-target') {
-    if (!GITHUB_ENABLED) {
-      sendJson(res, 400, { error: 'Chưa cấu hình biến môi trường GitHub Storage' });
-      return;
-    }
-    try {
-      const target = await getReleaseUploadTarget();
-      sendJson(res, 200, target);
-    } catch (err) {
-      sendJson(res, 502, { error: `Không lấy được GitHub Release: ${err.message}` });
-    }
-    return;
-  }
-
-  // Lưu thông tin vào apks.json sau khi trình duyệt đã đẩy file xong lên GitHub
-  if (method === 'POST' && pathname === '/api/apks/register') {
-    let body;
-    try {
-      body = await readJsonBody(req);
-    } catch (err) {
-      sendJson(res, 400, { error: err.message });
-      return;
-    }
-
-    if (!body.downloadUrl) {
-      sendJson(res, 400, { error: 'Thiếu đường dẫn tải file từ GitHub' });
-      return;
-    }
-
-    const id = crypto.randomUUID();
-    const parsedVersionCode = body.versionCode ? Number(body.versionCode) : null;
-    const versionCode = Number.isFinite(parsedVersionCode) ? parsedVersionCode : null;
-    const now = new Date().toISOString();
-
-    const record = {
-      id,
-      appName: (body.appName || '').trim() || (body.originalFilename || 'App').replace(/\.apk$/i, ''),
-      packageName: (body.packageName || '').trim(),
-      versionName: (body.versionName || '').trim(),
-      versionCode,
-      minSdk: null,
-      targetSdk: null,
-      validApk: true,
-      category: (body.category || '').trim() || 'Ứng dụng',
-      tags: parseTags(body.tags || ''),
-      notes: (body.notes || '').trim(),
-      originalFilename: body.originalFilename || `${id}.apk`,
-      storedFilename: body.storedFilename || `${id}.apk`,
-      downloadUrl: body.downloadUrl,
-      sizeBytes: Number(body.sizeBytes) || 0,
-      sha256: '',
-      downloadCount: 0,
-      pinned: Boolean(body.pinned),
-      uploadedAt: now,
-      updatedAt: now,
-    };
-
-    db.create(record);
-    await db.flush();
-    sendJson(res, 201, { item: record, stats: db.getStats() });
-    return;
-  }
     if (!ctx.adminPassword) {
       sendJson(res, 200, { ok: true, authenticated: true });
       return;
@@ -412,8 +347,71 @@ async function handleApi(req, res, urlObj, ctx) {
     return;
   }
 
+  // Các API bên dưới bắt buộc phải đăng nhập Admin
   if (!authed) {
     sendJson(res, 401, { error: 'Cần đăng nhập quản trị để truy cập', authRequired: true });
+    return;
+  }
+
+  if (method === 'POST' && pathname === '/api/github-upload-target') {
+    if (!GITHUB_ENABLED) {
+      sendJson(res, 400, { error: 'Chưa cấu hình biến môi trường GitHub Storage' });
+      return;
+    }
+    try {
+      const target = await getReleaseUploadTarget();
+      sendJson(res, 200, target);
+    } catch (err) {
+      sendJson(res, 502, { error: `Không lấy được GitHub Release: ${err.message}` });
+    }
+    return;
+  }
+
+  if (method === 'POST' && pathname === '/api/apks/register') {
+    let body;
+    try {
+      body = await readJsonBody(req);
+    } catch (err) {
+      sendJson(res, 400, { error: err.message });
+      return;
+    }
+
+    if (!body.downloadUrl) {
+      sendJson(res, 400, { error: 'Thiếu đường dẫn tải file từ GitHub' });
+      return;
+    }
+
+    const id = crypto.randomUUID();
+    const parsedVersionCode = body.versionCode ? Number(body.versionCode) : null;
+    const versionCode = Number.isFinite(parsedVersionCode) ? parsedVersionCode : null;
+    const now = new Date().toISOString();
+
+    const record = {
+      id,
+      appName: (body.appName || '').trim() || (body.originalFilename || 'App').replace(/\.apk$/i, ''),
+      packageName: (body.packageName || '').trim(),
+      versionName: (body.versionName || '').trim(),
+      versionCode,
+      minSdk: null,
+      targetSdk: null,
+      validApk: true,
+      category: (body.category || '').trim() || 'Ứng dụng',
+      tags: parseTags(body.tags || ''),
+      notes: (body.notes || '').trim(),
+      originalFilename: body.originalFilename || `${id}.apk`,
+      storedFilename: body.storedFilename || `${id}.apk`,
+      downloadUrl: body.downloadUrl,
+      sizeBytes: Number(body.sizeBytes) || 0,
+      sha256: '',
+      downloadCount: 0,
+      pinned: Boolean(body.pinned),
+      uploadedAt: now,
+      updatedAt: now,
+    };
+
+    db.create(record);
+    await db.flush();
+    sendJson(res, 201, { item: record, stats: db.getStats() });
     return;
   }
 
@@ -485,10 +483,13 @@ async function handleApi(req, res, urlObj, ctx) {
       return;
     }
 
-    const apkMeta = inspectApk(finalPath);
+    // Chỉ đọc Manifest trên RAM nếu file <= 40MB để tránh lỗi tràn RAM (OOM) trên Render Free
+    const apkMeta = uploadedFile.sizeBytes <= MAX_INSPECT_BYTES
+      ? inspectApk(finalPath)
+      : { appLabel: '', packageName: '', versionName: '', versionCode: null, minSdk: null, targetSdk: null, validZip: true, hasManifest: true };
+
     const fields = parsed.fields;
 
-    // [THÊM MỚI 1]: Đẩy file APK lên GitHub Release và xóa file tạm trên Render
     let downloadUrl = '';
     if (GITHUB_ENABLED) {
       try {
@@ -532,7 +533,7 @@ async function handleApi(req, res, urlObj, ctx) {
       notes: (fields.notes || '').trim(),
       originalFilename: uploadedFile.originalFilename,
       storedFilename,
-      downloadUrl, // [THÊM MỚI 2]: Lưu link tải trực tiếp từ GitHub
+      downloadUrl,
       sizeBytes: uploadedFile.sizeBytes,
       sha256: uploadedFile.sha256,
       downloadCount: 0,
@@ -542,11 +543,10 @@ async function handleApi(req, res, urlObj, ctx) {
     };
 
     db.create(record);
-    await db.flush(); // [THÊM MỚI 3]: Chờ đồng bộ apks.json lên GitHub xong
+    await db.flush();
     sendJson(res, 201, { item: record, apkMeta, stats: db.getStats() });
     return;
   }
-
 
   const itemMatch = /^\/api\/apks\/([^/]+)$/.exec(pathname);
   if (itemMatch) {
@@ -590,20 +590,20 @@ async function handleApi(req, res, urlObj, ctx) {
     }
 
     if (method === 'DELETE') {
-  const removed = db.remove(id);
-  const filePath = path.join(storageDir, removed.storedFilename);
-  try {
-    if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
-  } catch {
-    // ignore file removal error if already missing
-  }
-  if (GITHUB_ENABLED) {
-    await deleteApkFromGitHub(removed.storedFilename);
-  }
-  await db.flush();
-  sendJson(res, 200, { deletedId: id, stats: db.getStats() });
-  return;
-}
+      const removed = db.remove(id);
+      const filePath = path.join(storageDir, removed.storedFilename);
+      try {
+        if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
+      } catch {
+        // ignore
+      }
+      if (GITHUB_ENABLED) {
+        await deleteApkFromGitHub(removed.storedFilename);
+      }
+      await db.flush();
+      sendJson(res, 200, { deletedId: id, stats: db.getStats() });
+      return;
+    }
   }
 
   sendJson(res, 404, { error: 'API endpoint không tồn tại' });
@@ -631,8 +631,7 @@ function createServer(options = {}) {
     authSecret,
   };
 
-
-const ready = ensureDirsAndCleanup(dataDir, storageDir, tmpDir, db);
+  const ready = ensureDirsAndCleanup(dataDir, storageDir, tmpDir, db);
   const server = http.createServer(async (req, res) => {
     try {
       await ready;
@@ -693,5 +692,3 @@ if (require.main === module) {
 }
 
 module.exports = { createServer, STORAGE_DIR, DATA_DIR };
-
-
