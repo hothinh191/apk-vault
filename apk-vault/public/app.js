@@ -93,7 +93,7 @@ function showToast(message, isError = false) {
   els.toastContainer.appendChild(el);
   setTimeout(() => {
     el.remove();
-  }, 3200);
+  }, 3600);
 }
 
 async function copyText(text, label = 'Đã sao chép') {
@@ -131,9 +131,13 @@ async function loadServerInfo() {
     const isLocalHost = ['localhost', '127.0.0.1', '::1'].includes(window.location.hostname);
     const urls = [];
     if (!isLocalHost || data.publicUrl) {
-      const primaryUrl = data.publicUrl && !data.publicUrl.includes('localhost') && !data.publicUrl.includes('127.0.0.1')
-        ? data.publicUrl
-        : window.location.origin;
+      const primaryUrl =
+        data.publicUrl &&
+        !data.publicUrl.includes('localhost') &&
+        !data.publicUrl.includes('127.0.0.1') &&
+        !data.publicUrl.includes('<ten-web>')
+          ? data.publicUrl
+          : window.location.origin;
       urls.push({ url: primaryUrl, label: `${primaryUrl} (Public)` });
     }
     for (const lan of data.lanUrls || []) {
@@ -248,6 +252,14 @@ function renderApkList() {
         .map((t) => `<span class="badge badge-tag" data-tag="${escapeHtml(t)}">#${escapeHtml(t)}</span>`)
         .join('');
 
+      const shaDisplay = item.sha256 ? escapeHtml(item.sha256) : 'Direct GitHub Release';
+      const shaRowHtml = item.sha256
+        ? `<div class="sha-row">
+            <span class="sha-text" title="SHA-256: ${shaDisplay}">SHA-256: ${shaDisplay}</span>
+            <button type="button" class="icon-btn" data-copy="${shaDisplay}">Copy</button>
+          </div>`
+        : '';
+
       return `
         <article class="apk-card ${item.pinned ? 'pinned' : ''}" data-id="${escapeHtml(item.id)}">
           <div class="apk-header">
@@ -268,7 +280,7 @@ function renderApkList() {
           <div class="badges">
             <span class="badge badge-version">${versionLabel}</span>
             <span class="badge">${escapeHtml(item.category || 'Ứng dụng')}</span>
-            ${item.validApk ? '<span class="badge">APK hợp lệ</span>' : '<span class="badge">Chưa đọc được Manifest</span>'}
+            ${item.downloadUrl ? '<span class="badge">GitHub CDN</span>' : item.validApk ? '<span class="badge">APK hợp lệ</span>' : '<span class="badge">Chưa đọc được Manifest</span>'}
             ${tagsHtml}
           </div>
 
@@ -281,10 +293,7 @@ function renderApkList() {
             <span>Tải lên: <strong>${formatDate(item.uploadedAt)}</strong></span>
           </div>
 
-          <div class="sha-row">
-            <span class="sha-text" title="SHA-256: ${escapeHtml(item.sha256)}">SHA-256: ${escapeHtml(item.sha256)}</span>
-            <button type="button" class="icon-btn" data-copy="${escapeHtml(item.sha256)}">Copy</button>
-          </div>
+          ${shaRowHtml}
 
           <div class="apk-actions">
             <a class="btn btn-primary btn-sm" href="/api/apks/${encodeURIComponent(item.id)}/download" data-action="download">
@@ -339,28 +348,106 @@ function setSelectedFile(file) {
   els.dropzoneSelected.classList.remove('hidden');
 }
 
-function handleUploadSubmit(e) {
-  e.preventDefault();
-  const file = state.selectedFile;
-  if (!file) {
-    showToast('Vui lòng chọn file .apk trước', true);
-    return;
-  }
-
-  const formData = new FormData();
-  formData.append('apk', file);
-  formData.append('appName', document.getElementById('upAppName').value);
-  formData.append('category', document.getElementById('upCategory').value);
-  formData.append('packageName', document.getElementById('upPackage').value);
-  formData.append('versionName', document.getElementById('upVersionName').value);
-  formData.append('versionCode', document.getElementById('upVersionCode').value);
-  formData.append('tags', document.getElementById('upTags').value);
-  formData.append('notes', document.getElementById('upNotes').value);
-
-  els.uploadProgressWrap.classList.remove('hidden');
+function resetUploadUi() {
+  els.submitUploadBtn.disabled = false;
+  els.uploadProgressWrap.classList.add('hidden');
   els.uploadProgressFill.style.width = '0%';
   els.uploadProgressText.textContent = '0%';
-  els.submitUploadBtn.disabled = true;
+}
+
+function finishUploadSuccess(item) {
+  showToast(`Đã lưu "${item.appName}" vào kho APK!`);
+  els.uploadForm.reset();
+  document.getElementById('upCategory').value = 'Ứng dụng';
+  setSelectedFile(null);
+  closeModal('uploadModal');
+  loadApks();
+}
+
+async function uploadApkDirect(file, metaFields) {
+  els.uploadProgressText.textContent = 'Đang kết nối GitHub...';
+
+  // Bước 1: Xin link upload từ server Render
+  const targetRes = await fetch('/api/github-upload-target', { method: 'POST' });
+  const target = await targetRes.json();
+  if (!targetRes.ok) {
+    throw new Error(target.error || 'Không lấy được quyền upload lên GitHub');
+  }
+
+  // Bước 2: Trình duyệt đẩy thẳng file .apk lên GitHub Releases
+  const ext = file.name.toLowerCase().endsWith('.apk') ? '.apk' : '';
+  const randomId =
+    typeof crypto !== 'undefined' && crypto.randomUUID
+      ? crypto.randomUUID()
+      : `${Date.now()}-${Math.random().toString(16).slice(2)}`;
+  const storedFilename = `${randomId}${ext}`;
+  const uploadEndpoint = `${target.uploadUrl}?name=${encodeURIComponent(storedFilename)}`;
+
+  const asset = await new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', uploadEndpoint);
+    xhr.setRequestHeader('Authorization', `Bearer ${target.token}`);
+    xhr.setRequestHeader('Accept', 'application/vnd.github+json');
+    xhr.setRequestHeader('Content-Type', 'application/vnd.android.package-archive');
+
+    xhr.upload.addEventListener('progress', (ev) => {
+      if (ev.lengthComputable) {
+        const pct = Math.round((ev.loaded / ev.total) * 100);
+        els.uploadProgressFill.style.width = `${pct}%`;
+        els.uploadProgressText.textContent = `${pct}%`;
+      }
+    });
+
+    xhr.addEventListener('load', () => {
+      if (xhr.status >= 200 && xhr.status < 300) {
+        try {
+          resolve(JSON.parse(xhr.responseText));
+        } catch {
+          reject(new Error('Phản hồi từ GitHub không hợp lệ'));
+        }
+      } else {
+        reject(new Error(`GitHub báo lỗi (${xhr.status}): ${xhr.responseText}`));
+      }
+    });
+
+    xhr.addEventListener('error', () => {
+      reject(new Error('Lỗi kết nối mạng khi đẩy file lên GitHub'));
+    });
+
+    xhr.send(file);
+  });
+
+  // Bước 3: Gửi thông tin ứng dụng + link tải về cho Render lưu vào data/apks.json
+  els.uploadProgressText.textContent = 'Đang lưu thông tin...';
+  const regRes = await fetch('/api/apks/register', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      ...metaFields,
+      originalFilename: file.name,
+      storedFilename,
+      downloadUrl: asset.browser_download_url,
+      sizeBytes: file.size,
+    }),
+  });
+
+  const regData = await regRes.json();
+  if (!regRes.ok) {
+    throw new Error(regData.error || 'Lỗi lưu thông tin ứng dụng vào hệ thống');
+  }
+  return regData;
+}
+
+function uploadApkLegacyLocal(file, metaFields) {
+  const formData = new FormData();
+  formData.append('apk', file);
+  formData.append('appName', metaFields.appName);
+  formData.append('category', metaFields.category);
+  formData.append('packageName', metaFields.packageName);
+  formData.append('versionName', metaFields.versionName);
+  formData.append('versionCode', metaFields.versionCode);
+  formData.append('tags', metaFields.tags);
+  formData.append('notes', metaFields.notes);
 
   const xhr = new XMLHttpRequest();
   xhr.open('POST', '/api/apks');
@@ -369,13 +456,12 @@ function handleUploadSubmit(e) {
     if (ev.lengthComputable) {
       const pct = Math.round((ev.loaded / ev.total) * 100);
       els.uploadProgressFill.style.width = `${pct}%`;
-      els.uploadProgressText.textContent = `${pct}%`;
+      els.uploadProgressText.textContent = pct >= 100 ? '100% (Đang đồng bộ lên GitHub...)' : `${pct}%`;
     }
   });
 
   xhr.addEventListener('load', () => {
-    els.submitUploadBtn.disabled = false;
-    els.uploadProgressWrap.classList.add('hidden');
+    resetUploadUi();
     let resp = {};
     try {
       resp = JSON.parse(xhr.responseText);
@@ -383,24 +469,45 @@ function handleUploadSubmit(e) {
       // ignore
     }
     if (xhr.status >= 200 && xhr.status < 300) {
-      showToast(`Đã lưu "${resp.item.appName}" vào kho APK!`);
-      els.uploadForm.reset();
-      document.getElementById('upCategory').value = 'Ứng dụng';
-      setSelectedFile(null);
-      closeModal('uploadModal');
-      loadApks();
+      finishUploadSuccess(resp.item);
     } else {
       showToast(resp.error || 'Upload thất bại', true);
     }
   });
 
   xhr.addEventListener('error', () => {
-    els.submitUploadBtn.disabled = false;
-    els.uploadProgressWrap.classList.add('hidden');
+    resetUploadUi();
     showToast('Lỗi kết nối khi tải lên APK', true);
   });
 
   xhr.send(formData);
+}
+
+async function handleUploadSubmit(e) {
+  e.preventDefault();
+  const file = state.selectedFile;
+  if (!file) {
+    showToast('Vui lòng chọn file .apk trước', true);
+    return;
+  }
+
+  const metaFields = {
+    appName: document.getElementById('upAppName').value,
+    category: document.getElementById('upCategory').value,
+    packageName: document.getElementById('upPackage').value,
+    versionName: document.getElementById('upVersionName').value,
+    versionCode: document.getElementById('upVersionCode').value,
+    tags: document.getElementById('upTags').value,
+    notes: document.getElementById('upNotes').value,
+  };
+
+  els.uploadProgressWrap.classList.remove('hidden');
+  els.uploadProgressFill.style.width = '0%';
+  els.uploadProgressText.textContent = '0%';
+  els.submitUploadBtn.disabled = true;
+
+  // Gửi luồng stream qua Render (/api/apks) -> Render pipe thẳng sang GitHub (tránh CORS & không tràn RAM)
+  uploadApkLegacyLocal(file, metaFields);
 }
 
 async function togglePin(item) {
@@ -461,7 +568,9 @@ async function handleEditSubmit(e) {
 }
 
 async function deleteApk(item) {
-  const ok = window.confirm(`Bạn có chắc muốn xóa "${item.appName}" (${item.originalFilename})?\nFile APK trên ổ đĩa cũng sẽ bị xóa.`);
+  const ok = window.confirm(
+    `Bạn có chắc muốn xóa "${item.appName}" (${item.originalFilename})?\nFile APK trên kho lưu trữ cũng sẽ bị xóa.`
+  );
   if (!ok) return;
 
   try {
