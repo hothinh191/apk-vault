@@ -30,13 +30,6 @@ function parseHeaders(headerText) {
   };
 }
 
-/**
- * Streamingly parses multipart/form-data without loading uploaded files into RAM.
- * Writes uploaded file parts to `tmpDir` and returns fields + file metadata.
- * @param {import('node:http').IncomingMessage} req
- * @param {{ tmpDir: string, maxFileBytes?: number, maxFieldBytes?: number }} options
- * @returns {Promise<{ fields: Record<string, string>, files: Array<{ fieldName: string, originalFilename: string, tempPath: string, sizeBytes: number, sha256: string, contentType: string }> }>}
- */
 function ensureDir(dir) {
   if (fs.existsSync(dir)) return;
   const parent = path.dirname(dir);
@@ -44,6 +37,10 @@ function ensureDir(dir) {
   if (!fs.existsSync(dir)) fs.mkdirSync(dir);
 }
 
+/**
+ * Streamingly parses multipart/form-data without loading uploaded files into RAM.
+ * Includes stream backpressure handling so incoming chunks never accumulate in memory.
+ */
 function parseMultipart(req, options) {
   const { tmpDir, maxFileBytes = 1024 * 1024 * 1024, maxFieldBytes = 128 * 1024 } = options;
   ensureDir(tmpDir);
@@ -62,7 +59,7 @@ function parseMultipart(req, options) {
     const files = [];
     const tempFilesToClean = [];
 
-    let state = 'PREAMBLE'; // PREAMBLE | BOUNDARY_TAIL | HEADERS | BODY | DONE
+    let state = 'PREAMBLE';
     let buf = Buffer.alloc(0);
     let currentPart = null;
     let totalFileBytes = 0;
@@ -119,7 +116,7 @@ function parseMultipart(req, options) {
     };
 
     const writePartData = (chunk) => {
-      if (!chunk.length || !currentPart) return;
+      if (!chunk.length || !currentPart) return Promise.resolve();
       if (currentPart.isFile) {
         totalFileBytes += chunk.length;
         if (totalFileBytes > maxFileBytes) {
@@ -127,13 +124,18 @@ function parseMultipart(req, options) {
         }
         currentPart.sizeBytes += chunk.length;
         currentPart.hash.update(chunk);
-        currentPart.stream.write(chunk);
+        const canContinue = currentPart.stream.write(chunk);
+        if (!canContinue) {
+          return new Promise((res) => currentPart.stream.once('drain', res));
+        }
+        return Promise.resolve();
       } else {
         currentPart.fieldBytes += chunk.length;
         if (currentPart.fieldBytes > maxFieldBytes) {
           throw new Error('Dữ liệu form vượt quá kích thước cho phép');
         }
         currentPart.chunks.push(chunk);
+        return Promise.resolve();
       }
     };
 
@@ -154,7 +156,6 @@ function parseMultipart(req, options) {
         } else if (state === 'BOUNDARY_TAIL') {
           if (buf.length < 2) return;
           if (buf[0] === 0x2d && buf[1] === 0x2d) {
-            // "--" indicates end of multipart payload
             state = 'DONE';
             return;
           }
@@ -186,7 +187,7 @@ function parseMultipart(req, options) {
               filename: meta.filename || 'app.apk',
               contentType: meta.contentType,
               tempPath,
-              stream: fs.createWriteStream(tempPath),
+              stream: fs.createWriteStream(tempPath, { highWaterMark: 64 * 1024 }),
               hash: crypto.createHash('sha256'),
               sizeBytes: 0,
             };
@@ -203,7 +204,7 @@ function parseMultipart(req, options) {
         } else if (state === 'BODY') {
           const idx = buf.indexOf(nextDelimiter);
           if (idx !== -1) {
-            writePartData(buf.subarray(0, idx));
+            await writePartData(buf.subarray(0, idx));
             await closeCurrentPart();
             buf = buf.subarray(idx + nextDelimiter.length);
             state = 'BOUNDARY_TAIL';
@@ -211,7 +212,7 @@ function parseMultipart(req, options) {
             const keepLen = nextDelimiter.length;
             if (buf.length > keepLen) {
               const safeEnd = buf.length - keepLen;
-              writePartData(buf.subarray(0, safeEnd));
+              await writePartData(buf.subarray(0, safeEnd));
               buf = buf.subarray(safeEnd);
             }
             return;
@@ -222,10 +223,12 @@ function parseMultipart(req, options) {
 
     req.on('data', (chunk) => {
       if (settled) return;
+      req.pause();
       processing = processing
-        .then(() => {
+        .then(async () => {
           buf = buf.length ? Buffer.concat([buf, chunk]) : chunk;
-          return processBuffer();
+          await processBuffer();
+          if (!settled) req.resume();
         })
         .catch(fail);
     });

@@ -1,4 +1,5 @@
 const fs = require('node:fs');
+const https = require('node:https');
 
 const GITHUB_TOKEN = (process.env.GITHUB_TOKEN || '').trim();
 const GITHUB_OWNER = (process.env.GITHUB_OWNER || '').trim();
@@ -46,7 +47,7 @@ async function ensureRelease() {
   return await res.json();
 }
 
-// 2. Upload file .apk lên GitHub Release và trả về link tải trực tiếp
+// 2. Upload file .apk lên GitHub Release bằng Stream thuần node:https (không nạp vào RAM)
 async function uploadApkToGitHub(storedFilename, localFilePath) {
   if (!GITHUB_ENABLED) return null;
 
@@ -61,25 +62,50 @@ async function uploadApkToGitHub(storedFilename, localFilePath) {
     });
   }
 
-  const fileBuffer = fs.readFileSync(localFilePath);
-  const uploadUrl = `https://uploads.github.com/repos/${GITHUB_OWNER}/${GITHUB_REPO}/releases/${release.id}/assets?name=${encodeURIComponent(storedFilename)}`;
+  const stat = fs.statSync(localFilePath);
+  const uploadPath = `/repos/${GITHUB_OWNER}/${GITHUB_REPO}/releases/${release.id}/assets?name=${encodeURIComponent(storedFilename)}`;
 
-  const uploadRes = await fetch(uploadUrl, {
-    method: 'POST',
-    headers: ghHeaders({
-      'Content-Type': 'application/vnd.android.package-archive',
-      'Content-Length': String(fileBuffer.length)
-    }),
-    body: fileBuffer
+  return new Promise((resolve, reject) => {
+    const req = https.request(
+      {
+        hostname: 'uploads.github.com',
+        path: uploadPath,
+        method: 'POST',
+        headers: ghHeaders({
+          'Content-Type': 'application/vnd.android.package-archive',
+          'Content-Length': stat.size
+        })
+      },
+      (res) => {
+        let body = '';
+        res.setEncoding('utf8');
+        res.on('data', (chunk) => {
+          body += chunk;
+        });
+        res.on('end', () => {
+          if (res.statusCode >= 200 && res.statusCode < 300) {
+            try {
+              const asset = JSON.parse(body);
+              resolve(asset.browser_download_url);
+            } catch {
+              reject(new Error('Phản hồi JSON từ GitHub không hợp lệ'));
+            }
+          } else {
+            reject(new Error(`GitHub Upload APK failed (${res.statusCode}): ${body}`));
+          }
+        });
+      }
+    );
+
+    req.on('error', reject);
+
+    const fileStream = fs.createReadStream(localFilePath, { highWaterMark: 64 * 1024 });
+    fileStream.on('error', (err) => {
+      req.destroy(err);
+      reject(err);
+    });
+    fileStream.pipe(req);
   });
-
-  if (!uploadRes.ok) {
-    const errText = await uploadRes.text();
-    throw new Error(`GitHub Upload APK failed (${uploadRes.status}): ${errText}`);
-  }
-
-  const asset = await uploadRes.json();
-  return asset.browser_download_url;
 }
 
 // 3. Xóa file .apk khỏi GitHub Release khi xóa ứng dụng trên web
@@ -152,10 +178,20 @@ async function syncDbToGitHub(localJsonPath) {
   }
 }
 
+async function getReleaseUploadTarget() {
+  if (!GITHUB_ENABLED) return null;
+  const release = await ensureRelease();
+  return {
+    token: GITHUB_TOKEN,
+    uploadUrl: `https://uploads.github.com/repos/${GITHUB_OWNER}/${GITHUB_REPO}/releases/${release.id}/assets`
+  };
+}
+
 module.exports = {
   GITHUB_ENABLED,
   uploadApkToGitHub,
   deleteApkFromGitHub,
   syncDbFromGitHub,
-  syncDbToGitHub
+  syncDbToGitHub,
+  getReleaseUploadTarget
 };
