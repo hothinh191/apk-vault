@@ -18,10 +18,11 @@
       "downloadUrl": "https://github.com/hothinh191/apk-vault/releases/download/apk-files/c64ed427-d33c-462f-af69-34e7307222b7.apk",
       "sizeBytes": 4487681,
       "sha256": "cf15ccc9dbdc95d0e9f1b0bda7e8eb63eb1b680bd3b4371f1f51f8d397416f8c",
-      "downloadCount": 0,
+      "downloadCount": 1,
       "pinned": false,
       "uploadedAt": "2026-12-01T10:02:06.920Z",
-      "updatedAt": "2026-12-01T10:02:06.920Z"
+      "updatedAt": "2026-12-01T10:02:06.920Z",
+      "lastDownloadedAt": "2026-12-01T10:13:35.692Z"
     }
   ]
 }
