@@ -27,6 +27,7 @@ const {
   GITHUB_ENABLED,
   uploadApkToGitHub,
   deleteApkFromGitHub,
+  getReleaseUploadTarget
 } = require('./lib/github');
 
 const MIME_TYPES = {
@@ -287,6 +288,69 @@ async function handleApi(req, res, urlObj, ctx) {
   }
 
   if (method === 'POST' && pathname === '/api/login') {
+    // Cấp endpoint upload trực tiếp lên GitHub Releases cho Admin
+  if (method === 'POST' && pathname === '/api/github-upload-target') {
+    if (!GITHUB_ENABLED) {
+      sendJson(res, 400, { error: 'Chưa cấu hình biến môi trường GitHub Storage' });
+      return;
+    }
+    try {
+      const target = await getReleaseUploadTarget();
+      sendJson(res, 200, target);
+    } catch (err) {
+      sendJson(res, 502, { error: `Không lấy được GitHub Release: ${err.message}` });
+    }
+    return;
+  }
+
+  // Lưu thông tin vào apks.json sau khi trình duyệt đã đẩy file xong lên GitHub
+  if (method === 'POST' && pathname === '/api/apks/register') {
+    let body;
+    try {
+      body = await readJsonBody(req);
+    } catch (err) {
+      sendJson(res, 400, { error: err.message });
+      return;
+    }
+
+    if (!body.downloadUrl) {
+      sendJson(res, 400, { error: 'Thiếu đường dẫn tải file từ GitHub' });
+      return;
+    }
+
+    const id = crypto.randomUUID();
+    const parsedVersionCode = body.versionCode ? Number(body.versionCode) : null;
+    const versionCode = Number.isFinite(parsedVersionCode) ? parsedVersionCode : null;
+    const now = new Date().toISOString();
+
+    const record = {
+      id,
+      appName: (body.appName || '').trim() || (body.originalFilename || 'App').replace(/\.apk$/i, ''),
+      packageName: (body.packageName || '').trim(),
+      versionName: (body.versionName || '').trim(),
+      versionCode,
+      minSdk: null,
+      targetSdk: null,
+      validApk: true,
+      category: (body.category || '').trim() || 'Ứng dụng',
+      tags: parseTags(body.tags || ''),
+      notes: (body.notes || '').trim(),
+      originalFilename: body.originalFilename || `${id}.apk`,
+      storedFilename: body.storedFilename || `${id}.apk`,
+      downloadUrl: body.downloadUrl,
+      sizeBytes: Number(body.sizeBytes) || 0,
+      sha256: '',
+      downloadCount: 0,
+      pinned: Boolean(body.pinned),
+      uploadedAt: now,
+      updatedAt: now,
+    };
+
+    db.create(record);
+    await db.flush();
+    sendJson(res, 201, { item: record, stats: db.getStats() });
+    return;
+  }
     if (!ctx.adminPassword) {
       sendJson(res, 200, { ok: true, authenticated: true });
       return;
